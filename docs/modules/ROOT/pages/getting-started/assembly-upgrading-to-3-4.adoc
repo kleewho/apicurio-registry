@@ -277,3 +277,10 @@ Before 3.4, the request succeeded, and `+GET /system/uiConfig+` reported the sto
 From 3.4, a value stored this way before the upgrade is also ignored while the gate is off: a deployment that turned a feature on through this API, without setting the gate, stops showing it after the upgrade.
 Set `apicurio.features.experimental.enabled=true` to keep it enabled.
 Today the only property this affects is `apicurio.ui.features.agents.enabled`, which controls whether the UI shows the Agents tab.
+
+Canonical lookups of content with references in GitOps and KubernetesOps storage::
+GitOps and KubernetesOps storage now compute the canonical hash of content with references as SQL storage does: from the content, its references, and the referenced content.
+Before 3.4, they ignored the references, so a canonical lookup of such content found no version, while the same lookup without the references found one.
+This affects, for example, `+POST /apis/registry/v2/groups/{groupId}/artifacts/{artifactId}/meta?canonical=true+` with content that has references.
+Lookups now return the same result as with SQL storage.
+See https://github.com/Apicurio/apicurio-registry/issues/8540[#8540].

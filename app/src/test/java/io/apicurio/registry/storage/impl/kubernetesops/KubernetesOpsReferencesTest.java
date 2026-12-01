@@ -1,9 +1,12 @@
 package io.apicurio.registry.storage.impl.kubernetesops;
 
 import io.apicurio.registry.cdi.Current;
+import io.apicurio.registry.content.ContentHandle;
+import io.apicurio.registry.content.TypedContent;
 import io.apicurio.registry.storage.RegistryStorage;
 import io.apicurio.registry.storage.dto.ArtifactReferenceDto;
 import io.apicurio.registry.storage.util.KubernetesOpsTestProfile;
+import io.apicurio.registry.types.ContentTypes;
 import io.apicurio.registry.types.RuleType;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.quarkus.test.junit.QuarkusTest;
@@ -14,6 +17,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -129,6 +133,30 @@ class KubernetesOpsReferencesTest {
                 Set.copyOf(storage.getGroupRules(GROUP)));
         assertEquals("BACKWARD",
                 storage.getGroupRule(GROUP, RuleType.COMPATIBILITY).getConfiguration());
+    }
+
+    @Test
+    void testCanonicalLookupOfContentWithReferences() {
+        KubernetesTestResourceManager.getConfigMapStore().load("git/smoke03");
+        await().atMost(Duration.ofSeconds(30)).until(
+                () -> withContext(() -> storage.getArtifactIds(10)),
+                equalTo(Set.of("address", "customer")));
+
+        // Same schema as content/customer.avsc, formatted differently: only a canonical lookup matches it
+        final var reformattedCustomer = TypedContent.create(ContentHandle.create(
+                "{\"namespace\":\"com.example.refs\",\"name\":\"Customer\",\"type\":\"record\",\"fields\":["
+                        + "{\"type\":\"string\",\"name\":\"name\"},"
+                        + "{\"type\":\"string\",\"name\":\"email\"},"
+                        + "{\"type\":\"com.example.refs.Address\",\"name\":\"address\"}]}"),
+                ContentTypes.APPLICATION_JSON);
+        final var references = List.of(ArtifactReferenceDto.builder()
+                .groupId(GROUP).artifactId("address").version("1").name("com.example.refs.Address").build());
+
+        final var found = withContext(() -> storage.getArtifactVersionMetaDataByContent(GROUP, "customer",
+                true, reformattedCustomer, references));
+
+        assertEquals("customer", found.getArtifactId());
+        assertEquals("1", found.getVersion());
     }
 
     @ActivateRequestContext

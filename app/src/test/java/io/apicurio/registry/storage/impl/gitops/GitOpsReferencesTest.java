@@ -1,9 +1,13 @@
 package io.apicurio.registry.storage.impl.gitops;
 
 import io.apicurio.registry.cdi.Current;
+import io.apicurio.registry.content.ContentHandle;
+import io.apicurio.registry.content.TypedContent;
 import io.apicurio.registry.storage.RegistryStorage;
 import io.apicurio.registry.storage.dto.ArtifactReferenceDto;
+import io.apicurio.registry.storage.error.ArtifactNotFoundException;
 import io.apicurio.registry.storage.util.GitopsTestProfile;
+import io.apicurio.registry.types.ContentTypes;
 import io.apicurio.registry.types.RuleType;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -13,11 +17,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -26,6 +32,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class GitOpsReferencesTest {
 
     private static final String GROUP = "com.example.refs";
+
+    // Same schema as content/customer.avsc, formatted differently: only a canonical lookup matches it
+    private static final String REFORMATTED_CUSTOMER = "{\"namespace\":\"com.example.refs\",\"name\":\"Customer\","
+            + "\"type\":\"record\",\"fields\":["
+            + "{\"type\":\"string\",\"name\":\"name\"},"
+            + "{\"type\":\"string\",\"name\":\"email\"},"
+            + "{\"type\":\"com.example.refs.Address\",\"name\":\"address\"}]}";
 
     @Inject
     @Current
@@ -78,6 +91,35 @@ class GitOpsReferencesTest {
 
         final var addressVersion = storage.getArtifactVersionContent(GROUP, "address", "1");
         assertEquals(0, addressVersion.getReferences().size());
+    }
+
+    // smoke03 lists the customer artifact before the address artifact it references, so the referenced
+    // content is not loaded yet when the customer content is. Its canonical hash must still account for it.
+    @Test
+    void testCanonicalLookupOfContentWithReferences() {
+        final var references = List.of(ArtifactReferenceDto.builder()
+                .groupId(GROUP).artifactId("address").version("1").name("com.example.refs.Address").build());
+
+        final var found = storage.getArtifactVersionMetaDataByContent(GROUP, "customer", true,
+                reformattedCustomer(), references);
+
+        assertEquals("customer", found.getArtifactId());
+        assertEquals("1", found.getVersion());
+    }
+
+    @Test
+    void testCanonicalLookupWithoutReferencesDoesNotMatchContentWithReferences() {
+        final var customerVersion = storage.getArtifactVersionContent(GROUP, "customer", "1");
+        final var customerContent = TypedContent.create(customerVersion.getContent(),
+                customerVersion.getContentType());
+
+        assertThrows(ArtifactNotFoundException.class,
+                () -> storage.getArtifactVersionMetaDataByContent(GROUP, "customer", true,
+                        customerContent, List.of()));
+    }
+
+    private static TypedContent reformattedCustomer() {
+        return TypedContent.create(ContentHandle.create(REFORMATTED_CUSTOMER), ContentTypes.APPLICATION_JSON);
     }
 
     @Test

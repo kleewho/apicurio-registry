@@ -1,6 +1,8 @@
 package io.apicurio.registry.storage.impl.polling;
 
+import io.apicurio.registry.content.TypedContent;
 import io.apicurio.registry.storage.RegistryStorage;
+import io.apicurio.registry.storage.dto.ArtifactReferenceDto;
 import io.apicurio.registry.storage.impl.polling.model.Type;
 import io.apicurio.registry.storage.impl.polling.model.v0.Registry;
 import lombok.Getter;
@@ -9,7 +11,7 @@ import lombok.Setter;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,11 +39,16 @@ public class ProcessingState {
     @Getter
     private final Map<String, PollingDataFile> pathIndex = new HashMap<>();
 
+    // Each type's files are kept in insertion order, so files are processed in the order the data source lists them
     private final Map<Type, Set<PollingDataFile>> typeIndex = new HashMap<>();
 
     // Track content already imported by hash to enable deduplication
     @Getter
     private final Map<String, Long> contentHashToId = new HashMap<>();
+
+    // Content with references: its canonical hash depends on referenced content, which may be loaded later
+    @Getter
+    private final List<ContentWithReferences> contentWithReferences = new ArrayList<>();
 
     // Track artifact sources for cross-repo conflict detection (groupId:artifactId -> sourceId)
     private final Map<String, String> artifactSources = new HashMap<>();
@@ -109,13 +116,18 @@ public class ProcessingState {
     }
 
     public Set<PollingDataFile> fromTypeIndex(Type type) {
-        return unmodifiableSet(typeIndex.computeIfAbsent(type, k -> new HashSet<>()));
+        return unmodifiableSet(typeIndex.computeIfAbsent(type, k -> new LinkedHashSet<>()));
     }
 
     public void index(PollingDataFile file) {
         file.getFormatError().ifPresent(error -> recordError(file, "%s", error));
         file.getParseError().ifPresent(error -> recordError(file, "%s", error));
         pathIndex.put(file.getSourceId() + ":" + file.getPath(), file);
-        file.getAny().ifPresent(a -> typeIndex.computeIfAbsent(a.getType(), k -> new HashSet<>()).add(file));
+        file.getAny().ifPresent(a -> typeIndex.computeIfAbsent(a.getType(), k -> new LinkedHashSet<>()).add(file));
+    }
+
+    public record ContentWithReferences(PollingDataFile dataFile, long contentId, String contentHash,
+                                        String artifactType, TypedContent content,
+                                        List<ArtifactReferenceDto> references) {
     }
 }

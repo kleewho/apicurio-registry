@@ -3,6 +3,7 @@ package io.apicurio.registry.storage.impl.polling;
 import io.apicurio.common.apps.config.DynamicConfigPropertyDto;
 import io.apicurio.registry.content.ContentHandle;
 import io.apicurio.registry.content.TypedContent;
+import io.apicurio.registry.references.ReferenceResolution;
 import io.apicurio.registry.rules.RulesService;
 import io.apicurio.registry.content.util.ContentTypeUtil;
 import io.apicurio.registry.federation.PeerAddressPolicy;
@@ -96,6 +97,7 @@ public abstract class AbstractPollingDataSourceManager<MARKER extends SourceMark
 
         log.debug("Processing {} files", state.getPathIndex().size());
         processFiles(state);
+        updateCanonicalHashesOfContentWithReferences(state);
 
         // Validate loaded data against configured rules (before blue-green swap)
         if (state.isSuccessful()) {
@@ -597,6 +599,8 @@ public abstract class AbstractPollingDataSourceManager<MARKER extends SourceMark
             e.contentId = contentId;
             e.contentHash = contentHash;
             e.contentBytes = data.bytes();
+            // For content with references this is replaced once all content is loaded, see
+            // updateCanonicalHashesOfContentWithReferences
             e.canonicalHash = utils.getCanonicalContentHash(typedContent, resolvedArtifactType, null, null);
             e.artifactType = resolvedArtifactType;
             e.contentType = contentType;
@@ -605,6 +609,10 @@ public abstract class AbstractPollingDataSourceManager<MARKER extends SourceMark
             log.trace("Importing content from {}",dataFile.getPath());
             state.getStorage().importContent(e);
             state.getContentHashToId().put(contentHash, contentId);
+            if (!refs.isEmpty()) {
+                state.getContentWithReferences().add(new ProcessingState.ContentWithReferences(dataFile,
+                        contentId, contentHash, resolvedArtifactType, typedContent, refs));
+            }
             dataFile.setProcessed(true);
             return new VersionContentResult(contentId, resolvedArtifactType);
         } catch (InvalidArtifactTypeException ex) {
@@ -613,6 +621,27 @@ public abstract class AbstractPollingDataSourceManager<MARKER extends SourceMark
         } catch (Exception ex) {
             state.recordError(dataFile, "Could not import content: %s", ex.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * Computes the canonical hash of content with references as SQL storage does: from the content, its
+     * references, and the referenced content. It runs once all content is loaded, because content may
+     * reference content that is loaded after it.
+     */
+    private void updateCanonicalHashesOfContentWithReferences(ProcessingState state) {
+        final RegistryStorage storage = state.getStorage();
+        for (var c : state.getContentWithReferences()) {
+            try {
+                String canonicalHash = utils.getCanonicalContentHash(c.content(), c.artifactType(),
+                        c.references(),
+                        refs -> ReferenceResolution.recursivelyResolveReferences(refs,
+                                storage::getContentByReference));
+                storage.updateContentCanonicalHash(canonicalHash, c.contentId(), c.contentHash());
+            } catch (Exception ex) {
+                state.recordError(c.dataFile(), "Could not compute the canonical hash of content: %s",
+                        ex.getMessage());
+            }
         }
     }
 
